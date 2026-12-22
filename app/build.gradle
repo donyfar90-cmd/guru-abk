@@ -1,5 +1,6 @@
 plugins { id 'com.android.application' }
 android {
+    signingConfigs { debug { storeFile file('debug.p12'); storeType 'pkcs12'; storePassword 'android'; keyAlias 'slb'; keyPassword 'android' } }
     namespace 'id.slb.absen'
     compileSdk 35
     defaultConfig { applicationId 'id.slb.absen'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
