@@ -1,94 +1,114 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{font:16px sans-serif;margin:0;padding:16px;background:#f3f6fb;color:#17233d}
-video{width:100%;border-radius:12px;transform:scaleX(-1);background:#000}
+[hidden]{display:none!important}video{width:100%;border-radius:12px;transform:scaleX(-1);background:#000}
 input,select,textarea,button{width:100%;box-sizing:border-box;font:inherit;padding:12px;margin:5px 0;border-radius:8px;border:1px solid #9aabc9}
 button{background:#2447b3;color:#fff;font-weight:bold}button:disabled{opacity:.4}
 input[type=checkbox]{width:auto}section{background:#fff;padding:12px;border-radius:12px;margin:12px 0}
 </style>
-<h2>Absen Wajah SLB</h2><video id="v" autoplay muted playsinline></video>
-<p id="st">Memuat model wajah…</p>
-<section id="absen">
-  <button id="scan" disabled>Pindai wajah</button>
-  <select id="man"></select><button id="manual">Absen manual</button>
-</section>
-<section id="sesi" hidden>
-  <h3 id="siapa"></h3>
-  <select id="jenis"><option>Pelajaran</option><option>Terapi wicara</option><option>Terapi okupasi</option><option>Terapi perilaku</option><option>Fisioterapi</option></select>
-  <button id="mulai">Mulai</button>
-  <textarea id="cat" rows="3" placeholder="Catatan perkembangan"></textarea>
-  <button id="selesai" disabled>Selesai dan simpan</button>
-  <button id="batal">Batal</button>
-</section>
-<section>
-  <h3>Daftarkan murid</h3><input id="nama" placeholder="Nama murid">
-  <label><input type="checkbox" id="izin"> Orang tua/wali sudah memberi izin tertulis</label>
-  <button id="daftar" disabled>Rekam wajah</button><button id="hapus">Hapus murid terpilih di atas</button>
-</section>
-<section><h3>Riwayat</h3><div id="log"></div></section>
+<h2>Absen Wajah SLB</h2><p id="st"></p>
+<section id="kunci"><h3 id="jk">Masuk sebagai guru</h3><input id="pin" type="password" inputmode="numeric" placeholder="PIN (minimal 4 angka)"><button id="masuk">Masuk</button></section>
+<section id="menu" hidden><button id="kelola">Daftar dan kelola murid</button><button id="ajar">Mulai mengajar (buka kamera)</button><button id="riwayat">Riwayat mengajar</button></section>
+<video id="v" autoplay muted playsinline hidden></video>
+<section id="data" hidden><h3>Data murid</h3>
+<select id="man"></select><input id="nama" placeholder="Nama murid">
+<textarea id="materi" rows="4" placeholder="Materi dan terapi, satu per baris. Contoh:&#10;Mengenal huruf&#10;Terapi wicara"></textarea>
+<label><input type="checkbox" id="izin"> Orang tua/wali sudah memberi izin tertulis</label>
+<button id="daftar" disabled>Rekam wajah dan daftarkan</button><button id="ubah">Simpan perubahan nama/materi</button><button id="hapus">Hapus murid</button></section>
+<section id="absen" hidden><button id="scan" disabled>Pindai wajah murid</button><select id="man2"></select><button id="manual">Absen manual</button></section>
+<section id="sesi" hidden><h3 id="siapa"></h3><p>Yang akan diajarkan:</p><div id="daftarMateri"></div>
+<button id="mulai">Mulai</button><textarea id="cat" rows="3" placeholder="Catatan perkembangan"></textarea><button id="selesai" disabled>Selesai dan simpan</button></section>
+<section id="hist" hidden><h3>Riwayat</h3><div id="log"></div></section>
+<button id="kembali" hidden>Kembali ke menu</button>
 <script src="face-api.js"></script>
 <script>
 const $=i=>document.getElementById(i);
 const load=k=>JSON.parse(localStorage.getItem(k)||"[]"),put=(k,x)=>localStorage.setItem(k,JSON.stringify(x));
-let murid=load("murid"),log=load("log"),aktif=null,mulai=null,sibuk=false;
+let murid=load("murid"),log=load("log"),aktif=null,mulai=null,sibuk=false,model=null,sesiKam=0;
 const say=t=>$("st").textContent=t,jeda=ms=>new Promise(r=>setTimeout(r,ms));
+const baris=t=>t.split("\n").map(x=>x.trim()).filter(Boolean);
 function gambar(){
-  $("man").replaceChildren(...murid.map((m,i)=>new Option(m.nama,i)));
+  for(const id of ["man","man2"])$(id).replaceChildren(...murid.map((m,i)=>new Option(m.nama,i)));
+  $("man").prepend(new Option("+ Murid baru",""));$("man").value="";$("nama").value=$("materi").value="";$("izin").checked=false;
   $("log").replaceChildren(...log.slice().reverse().map(l=>{const p=document.createElement("p");
-    p.textContent=`${l.waktu} | ${l.nama} | ${l.cara}${l.jenis?` | ${l.jenis}, ${l.menit} menit | ${l.cat}`:""}`;return p}));
+    p.textContent=`${l.waktu} | ${l.nama} | ${l.cara}${l.jenis?` | ${l.jenis}, ${l.menit} menit | ${l.cat}`:" | belum ada sesi"}`;return p}));
 }
-async function wajah(){
-  return faceapi.detectAllFaces($("v"),new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptors();
+function matikan(){sesiKam++;const v=$("v");if(v.srcObject)v.srcObject.getTracks().forEach(t=>t.stop());v.srcObject=null;v.hidden=true;$("scan").disabled=$("daftar").disabled=true}
+async function nyalakan(){
+  matikan();const ini=sesiKam;say("Menyiapkan kamera…");$("v").hidden=false;
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
+    if(ini!==sesiKam)return s.getTracks().forEach(t=>t.stop());
+    $("v").srcObject=s;
+    model=model||Promise.all(["tinyFaceDetector","faceLandmark68Net","faceRecognitionNet"].map(n=>faceapi.nets[n].loadFromUri("model")));
+    await model;if(ini!==sesiKam)return;
+    $("scan").disabled=$("daftar").disabled=false;say("Kamera siap.");
+  }catch(e){model=null;say("Kamera atau model gagal dimuat: "+e.message)}
 }
+function buka(...ids){
+  matikan();say("");
+  for(const id of ["kunci","menu","data","absen","sesi","hist","kembali"])$(id).hidden=!ids.includes(id);
+}
+const menu=()=>{aktif=mulai=null;gambar();buka("menu")};
+const wajah=()=>faceapi.detectAllFaces($("v"),new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptors();
+async function kerja(fn){if(sibuk)return;sibuk=true;try{await fn()}catch(e){say("Gagal: "+e.message)}sibuk=false}
+
+const pinLama=localStorage.getItem("pin");
+if(!pinLama)$("jk").textContent="Buat PIN guru";
+$("masuk").onclick=()=>{const p=$("pin").value,s=localStorage.getItem("pin");
+  if(p.length<4)return say("PIN minimal 4 angka.");
+  if(s&&p!==s)return say("PIN salah.");
+  localStorage.setItem("pin",p);$("pin").value="";menu()};
+$("kelola").onclick=()=>{gambar();buka("data","kembali");$("daftar").disabled=false};
+$("ajar").onclick=()=>{if(!murid.length)return say("Daftarkan murid terlebih dahulu.");buka("absen","kembali");nyalakan()};
+$("riwayat").onclick=()=>buka("hist","kembali");
+$("kembali").onclick=()=>{if(mulai&&$("kembali").dataset.y!=="1"){$("kembali").dataset.y="1";return say("Sesi belum disimpan. Ketuk lagi untuk membatalkan.")}delete $("kembali").dataset.y;menu()};
+$("man").onchange=()=>{const m=murid[$("man").value];$("nama").value=m?m.nama:"";$("materi").value=m?(m.materi||[]).join("\n"):"";delete $("hapus").dataset.i;matikan()};
+
+$("daftar").onclick=()=>kerja(async()=>{
+  const nama=$("nama").value.trim(),materi=baris($("materi").value),i=$("man").value;
+  if(!nama||!materi.length||!$("izin").checked)return say("Isi nama, materi, dan centang izin orang tua.");
+  await nyalakan();const ini=sesiKam,d=[];
+  if(!$("v").srcObject)return;
+  for(let n=0;n<30&&d.length<3&&ini===sesiKam;n++){
+    say(`Arahkan wajah murid ke kamera (${d.length}/3)`);const f=await wajah();
+    if(f.length===1)d.push(Array.from(f[0].descriptor));await jeda(600);
+  }
+  if(ini!==sesiKam)return;
+  if(d.length<3){$("daftar").disabled=false;return say("Gagal merekam. Pastikan satu wajah dan cahaya terang.")}
+  if(i==="")murid.push({nama,materi,d});else murid[i]={nama,materi,d};
+  put("murid",murid);matikan();gambar();$("daftar").disabled=false;say(nama+" terdaftar.");
+});
+$("ubah").onclick=()=>{const m=murid[$("man").value],nama=$("nama").value.trim(),materi=baris($("materi").value);
+  if(!m||!nama||!materi.length||sibuk)return say("Pilih murid, lalu isi nama dan materi.");
+  Object.assign(m,{nama,materi});put("murid",murid);matikan();gambar();$("daftar").disabled=false;say("Perubahan disimpan.")};
+$("hapus").onclick=()=>{const i=$("man").value;if(i===""||sibuk)return say("Pilih murid dulu.");
+  if($("hapus").dataset.i!==i){$("hapus").dataset.i=i;return say("Ketuk sekali lagi untuk menghapus "+murid[i].nama)}
+  murid.splice(i,1);put("murid",murid);delete $("hapus").dataset.i;gambar();$("daftar").disabled=false;say("Murid dihapus.")};
+
 function hadir(m,cara){
-  aktif={waktu:new Date().toLocaleString("id-ID"),nama:m.nama,cara};
-  log.push(aktif);put("log",log);gambar();
-  $("siapa").textContent=m.nama+" hadir";$("sesi").hidden=false;$("absen").hidden=true;
-}
-async function kerja(fn){
-  if(sibuk)return;sibuk=true;
-  try{await fn()}catch(e){say("Gagal: "+e.message)}
-  sibuk=false;
+  aktif={waktu:new Date().toLocaleString("id-ID"),nama:m.nama,cara};log.push(aktif);put("log",log);
+  buka("sesi","kembali");say(m.nama+" tercatat hadir.");$("siapa").textContent=m.nama;
+  $("daftarMateri").replaceChildren(...(m.materi||[]).map(t=>{const l=document.createElement("label"),c=document.createElement("input");
+    c.type="checkbox";c.value=t;l.style.display="block";l.append(c," "+t);return l}));
+  if(!(m.materi||[]).length)$("daftarMateri").textContent="Belum ada materi. Isi di menu kelola murid.";
+  $("cat").value="";$("mulai").disabled=false;$("selesai").disabled=true;
 }
 $("scan").onclick=()=>kerja(async()=>{
-  if(!murid.length)return say("Belum ada murid terdaftar.");
-  let lalu=-1,cocok=0;
-  for(let n=0;n<25;n++){
-    say("Memindai…");const f=await wajah();let pilih=-1,dekat=0.5;
-    if(f.length===1)murid.forEach((m,i)=>m.d.forEach(d=>{
-      const j=faceapi.euclideanDistance(f[0].descriptor,d);if(j<dekat){dekat=j;pilih=i}}));
+  const ini=sesiKam;let lalu=-1,cocok=0;
+  for(let n=0;n<25&&ini===sesiKam;n++){
+    say("Memindai…");const f=await wajah();if(ini!==sesiKam)return;let pilih=-1,dekat=0.5;
+    if(f.length===1)murid.forEach((m,i)=>m.d.forEach(d=>{const j=faceapi.euclideanDistance(f[0].descriptor,d);if(j<dekat){dekat=j;pilih=i}}));
     cocok=pilih>=0&&pilih===lalu?cocok+1:1;lalu=pilih;
-    if(pilih>=0&&cocok>=3){say("Wajah dikenali.");return hadir(murid[pilih],"wajah")}
+    if(pilih>=0&&cocok>=3)return hadir(murid[pilih],"wajah");
     await jeda(200);
   }
-  say("Belum dikenali. Coba lagi atau absen manual.");
+  if(ini===sesiKam)say("Belum dikenali. Coba lagi atau absen manual.");
 });
-$("manual").onclick=()=>{const m=murid[$("man").value];if(m&&!sibuk)hadir(m,"manual")};
-$("daftar").onclick=()=>kerja(async()=>{
-  const nama=$("nama").value.trim();
-  if(!nama||!$("izin").checked)return say("Isi nama dan centang izin orang tua.");
-  const d=[];
-  for(let n=0;n<30&&d.length<3;n++){
-    say(`Lihat kamera (${d.length}/3)`);const f=await wajah();
-    if(f.length===1)d.push(Array.from(f[0].descriptor));
-    await jeda(600);
-  }
-  if(d.length<3)return say("Gagal merekam. Pastikan hanya satu wajah dan cahaya terang.");
-  murid.push({nama,d});put("murid",murid);$("nama").value="";$("izin").checked=false;gambar();say(nama+" terdaftar.");
-});
-$("hapus").onclick=()=>{const i=$("man").value;if(i===""||sibuk)return;
-  if($("hapus").dataset.i!==i){$("hapus").dataset.i=i;return say("Ketuk hapus sekali lagi untuk "+murid[i].nama)}
-  murid.splice(i,1);put("murid",murid);delete $("hapus").dataset.i;gambar();say("Data wajah dihapus.")};
-function tutup(){aktif=mulai=null;$("sesi").hidden=true;$("absen").hidden=false;$("cat").value="";$("mulai").disabled=false;$("selesai").disabled=true;gambar()}
-$("mulai").onclick=()=>{mulai=Date.now();$("mulai").disabled=true;$("selesai").disabled=false;say("Sesi berjalan.")};
-$("selesai").onclick=()=>{Object.assign(aktif,{jenis:$("jenis").value,menit:Math.round((Date.now()-mulai)/60000),cat:$("cat").value});put("log",log);tutup();say("Sesi tersimpan.")};
-$("batal").onclick=tutup;
-(async()=>{
-  gambar();
-  try{
-    $("v").srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
-    for(const n of ["tinyFaceDetector","faceLandmark68Net","faceRecognitionNet"])await faceapi.nets[n].loadFromUri("model");
-    $("scan").disabled=$("daftar").disabled=false;say("Siap.");
-  }catch(e){say("Kamera atau model gagal dimuat: "+e.message)}
-})();
+$("manual").onclick=()=>{const m=murid[$("man2").value];if(m)hadir(m,"manual")};
+$("mulai").onclick=()=>{if(!$("daftarMateri").querySelector("input:checked"))return say("Centang materi yang akan diajarkan.");
+  mulai=Date.now();$("mulai").disabled=true;$("selesai").disabled=false;say("Sesi berjalan.")};
+$("selesai").onclick=()=>{Object.assign(aktif,{jenis:[...$("daftarMateri").querySelectorAll("input:checked")].map(c=>c.value).join(", "),menit:Math.round((Date.now()-mulai)/60000),cat:$("cat").value});
+  put("log",log);menu();say("Sesi tersimpan.")};
+gambar();
 </script>
